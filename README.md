@@ -129,6 +129,8 @@ Recommended manual checks:
 
 ### Deployment Notes
 
+The production frontend runs release `lookup-cache-20261202-1t6vezddu4`, deployed on 2026-12-02.
+
 The current production deployment uses:
 
 - Node.js service for the TanStack Start app
@@ -266,6 +268,8 @@ npm run build
 - favicon 和导航 logo 显示正常
 
 ### 部署说明
+
+当前生产前端运行 `lookup-cache-20261202-1t6vezddu4`，于 2026-12-02 上线。
 
 当前生产部署使用：
 

@@ -1,34 +1,23 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  fetchCurrentIp,
-  fetchLookup,
   fetchText,
   flagUrl,
   formatDbDate,
-  getActiveMapStyle,
   iconUrl,
-  isMapPolicyReady,
   isIPv6,
   dnsResolverLabel,
   normalizeDNSResolver,
   pad2,
-  tileUrlForStyle,
   DNS_RESOLVERS,
   type DNSResolverId,
-  type MapStyleId,
-  type LookupEntry,
   type LookupResult,
 } from '@/lib/api'
-
-declare global {
-  interface Window {
-    L?: any
-  }
-}
+import { currentIpOptions, lookupOptions } from '@/lib/query'
+import { pointFor, useBackgroundMap, type MapPoint } from '@/lib/useBackgroundMap'
+import { RingLoadingSpinner } from './RingLoadingSpinner'
 
 type LookupSearch = { q?: string }
-type MapControlAction = 'pan-up' | 'pan-down' | 'pan-left' | 'pan-right' | 'zoom-in' | 'zoom-out' | 'reset'
 
 const fields = [
   { key: 'asn', label: 'ASN', en: 'ASN', icon: 'paperclip', desc: '自治系统编号，标识网络运营实体' },
@@ -49,24 +38,6 @@ const fields = [
 function initialDNSResolver(): DNSResolverId {
   if (typeof window === 'undefined') return 'cloudflare'
   return normalizeDNSResolver(window.localStorage.getItem('cnip-dns-resolver'))
-}
-
-function DNSResolverIcon({ id }: { id: DNSResolverId }) {
-  if (id === 'google') {
-    return <img src="/icons/dns-google.svg" alt="" aria-hidden="true" />
-  }
-  if (id === 'cloudflare') {
-    return <img src="/icons/dns-cloudflare.svg" alt="" aria-hidden="true" />
-  }
-  if (id === 'aliyun') {
-    return <img src="/icons/dns-aliyun.svg" alt="" aria-hidden="true" />
-  }
-  if (id === 'tencent') {
-    return <img src="/icons/dns-tencent.svg" alt="" aria-hidden="true" />
-  }
-  return (
-    <img src="/icons/dns-system.svg" alt="" aria-hidden="true" />
-  )
 }
 
 function regionCode(item: LookupResult) {
@@ -145,7 +116,7 @@ function pinAnchor() {
   }
 }
 
-function alignMapToPoint(map: any, point: { lat: number, lon: number }, animate = false) {
+function alignMapToPoint(map: any, point: MapPoint, animate = false) {
   const latLng: [number, number] = [point.lat, point.lon]
   const containerPoint = map.latLngToContainerPoint(latLng)
   const anchor = pinAnchor()
@@ -156,7 +127,7 @@ function alignMapToPoint(map: any, point: { lat: number, lon: number }, animate 
   })
 }
 
-function moveMapToPoint(map: any, point: { lat: number, lon: number }, options: { animate: boolean }) {
+function moveMapToPoint(map: any, point: MapPoint, options: { animate: boolean }) {
   const latLng: [number, number] = [point.lat, point.lon]
   if (options.animate && typeof map.flyTo === 'function') {
     map.flyTo(latLng, 10, {
@@ -168,20 +139,6 @@ function moveMapToPoint(map: any, point: { lat: number, lon: number }, options: 
     return
   }
   map.setView(latLng, 10, { animate: options.animate })
-}
-
-function applyMapControl(map: any, action: MapControlAction, point?: { lat: number, lon: number } | null) {
-  const distance = 140
-  if (action === 'zoom-in') map.zoomIn(1, { animate: true })
-  if (action === 'zoom-out') map.zoomOut(1, { animate: true })
-  if (action === 'reset' && point) {
-    map.setView([point.lat, point.lon], 10, { animate: true })
-    window.setTimeout(() => alignMapToPoint(map, point), 260)
-  }
-  if (action === 'pan-up') map.panBy([0, -distance], { animate: true })
-  if (action === 'pan-down') map.panBy([0, distance], { animate: true })
-  if (action === 'pan-left') map.panBy([-distance, 0], { animate: true })
-  if (action === 'pan-right') map.panBy([distance, 0], { animate: true })
 }
 
 function GridLoadingSpinner() {
@@ -215,49 +172,17 @@ function GridLoadingSpinner() {
   )
 }
 
-function RingLoadingSpinner() {
-  return (
-    <svg className="cnp-loading-logo cnp-loading-logo-ring" stroke="hsl(228, 97%, 42%)" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <g>
-        <circle cx="12" cy="12" r="9.5" fill="none" strokeWidth="3" strokeLinecap="round">
-          <animate attributeName="stroke-dasharray" dur="1.5s" calcMode="spline" values="0 150;42 150;42 150;42 150" keyTimes="0;0.475;0.95;1" keySplines="0.42,0,0.58,1;0.42,0,0.58,1;0.42,0,0.58,1" repeatCount="indefinite" />
-          <animate attributeName="stroke-dashoffset" dur="1.5s" calcMode="spline" values="0;-16;-59;-59" keyTimes="0;0.475;0.95;1" keySplines="0.42,0,0.58,1;0.42,0,0.58,1;0.42,0,0.58,1" repeatCount="indefinite" />
-        </circle>
-        <animateTransform attributeName="transform" type="rotate" dur="2s" values="0 12 12;360 12 12" repeatCount="indefinite" />
-      </g>
-    </svg>
-  )
-}
-
 export function LookupView({ search }: { search: LookupSearch }) {
   const queryClient = useQueryClient()
   const [selfIps, setSelfIps] = useState({ v4: '', v6: '', active: 'v4' as 'v4' | 'v6' })
   const [selectedQuery, setSelectedQuery] = useState(search.q || '')
   const [focusedIp, setFocusedIp] = useState('')
   const [focusedFlashIp, setFocusedFlashIp] = useState('')
-  const [mapReady, setMapReady] = useState(false)
   const [pinPoint, setPinPoint] = useState<{ x: number, y: number } | null>(null)
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
   const [dnsResolver, setDnsResolver] = useState<DNSResolverId>(() => initialDNSResolver())
-  const mapRef = useRef<any>(null)
-  const tileRef = useRef<any>(null)
-  const lastMapPointRef = useRef<{ lat: number, lon: number } | null>(null)
-
-  useEffect(() => {
-    return () => {
-      if (mapRef.current) {
-        mapRef.current.remove()
-        mapRef.current = null
-        tileRef.current = null
-      }
-    }
-  }, [])
-
-  const currentIpQuery = useQuery({
-    queryKey: ['current-ip'],
-    queryFn: fetchCurrentIp,
-    enabled: !search.q,
-  })
+  const lastMapPointRef = useRef<MapPoint | null>(null)
+  const currentIpQuery = useQuery({ ...currentIpOptions, enabled: !search.q })
 
   useEffect(() => {
     if (search.q) {
@@ -275,13 +200,11 @@ export function LookupView({ search }: { search: LookupSearch }) {
   }, [currentIpQuery.data, search.q])
 
   const lookupQuery = useQuery({
-    queryKey: ['lookup', selectedQuery, dnsResolver],
-    queryFn: ({ signal }) => fetchLookup(selectedQuery, dnsResolver, signal),
-    enabled: Boolean(selectedQuery),
+    ...lookupOptions(selectedQuery, dnsResolver),
     placeholderData: keepPreviousData,
   })
 
-  const entry = lookupQuery.data as LookupEntry | undefined
+  const entry = lookupQuery.data
   const data = entry?.response
   const primary = data?.results?.find((item) => item.ip === focusedIp) || data?.results?.[0]
   const showRingLoading = hasLoadedOnce || Boolean(search.q)
@@ -294,17 +217,20 @@ export function LookupView({ search }: { search: LookupSearch }) {
     setFocusedIp('')
   }, [selectedQuery])
 
+  const visitorIp = search.q ? '' : currentIpQuery.data || ''
+  const alternateIp = useQuery({
+    queryKey: ['alternate-ip', visitorIp],
+    queryFn: () => fetchText(isIPv6(visitorIp) ? 'https://v4.mypublicipnow.com/' : 'https://v6.mypublicipnow.com/'),
+    enabled: Boolean(visitorIp),
+    retry: false,
+  }).data
+
   useEffect(() => {
-    if (!currentIpQuery.data) return
-    const currentIsV6 = isIPv6(currentIpQuery.data)
-    const url = currentIsV6 ? 'https://v4.mypublicipnow.com/' : 'https://v6.mypublicipnow.com/'
-    fetchText(url).then((ip) => {
-      if (!ip) return
-      const key = isIPv6(ip) ? 'v6' : 'v4'
-      setSelfIps((prev) => ({ ...prev, [key]: ip }))
-      queryClient.prefetchQuery({ queryKey: ['lookup', ip, 'system'], queryFn: () => fetchLookup(ip) })
-    }).catch(() => {})
-  }, [currentIpQuery.data, queryClient])
+    if (!visitorIp || !alternateIp) return
+    const family = isIPv6(alternateIp) ? 'v6' : 'v4'
+    setSelfIps((prev) => ({ ...prev, [family]: alternateIp }))
+    void queryClient.prefetchQuery(lookupOptions(alternateIp))
+  }, [visitorIp, alternateIp, queryClient])
 
   const selectDNSResolver = (resolver: DNSResolverId) => {
     if (resolver === dnsResolver) return
@@ -313,96 +239,14 @@ export function LookupView({ search }: { search: LookupSearch }) {
     setFocusedIp('')
   }
 
-  const mapPoint = useMemo(() => {
-    if (!primary) return null
-    const lat = Number(primary.latitude)
-    const lon = Number(primary.longitude)
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null
-    return { lat, lon }
-  }, [primary])
+  const mapPoint = useMemo(() => pointFor(primary), [primary])
+  const map = useBackgroundMap(mapPoint, alignMapToPoint)
 
   useEffect(() => {
-    if (window.L || document.querySelector('script[data-leaflet]')) return
-    const script = document.createElement('script')
-    script.src = '/leaflet/leaflet.js'
-    script.defer = true
-    script.dataset.leaflet = 'true'
-    document.body.appendChild(script)
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-    const init = () => {
-      if (cancelled || !mapPoint || mapRef.current || !window.L || !document.getElementById('map-bg') || !isMapPolicyReady()) return
-      const L = window.L
-      mapRef.current = L.map('map-bg', {
-        zoomControl: false,
-        attributionControl: false,
-        dragging: false,
-        scrollWheelZoom: false,
-        doubleClickZoom: false,
-        boxZoom: false,
-        keyboard: false,
-        touchZoom: false,
-        zoomSnap: 0,
-        minZoom: 1,
-        inertia: false,
-        fadeAnimation: true,
-        zoomAnimation: true,
-      })
-      mapRef.current.setView([mapPoint.lat, mapPoint.lon], 10, { animate: false })
-      tileRef.current = L.tileLayer(tileUrlForStyle(getActiveMapStyle()), {
-        updateWhenIdle: false,
-        keepBuffer: 3,
-        maxZoom: 19,
-      }).addTo(mapRef.current)
-      setMapReady(true)
-    }
-    const timer = window.setInterval(init, 80)
-    init()
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [mapPoint])
-
-  useEffect(() => {
-    const onMapStyle = (event: Event) => {
-      const detail = (event as CustomEvent<MapStyleId | { style: MapStyleId, theme?: 'dark' | 'light' }>).detail
-      const style = typeof detail === 'string' ? detail : detail.style
-      const theme = typeof detail === 'string' ? undefined : detail.theme
-      tileRef.current?.setUrl(tileUrlForStyle(style, theme))
-    }
-    window.addEventListener('cnip-map-style-change', onMapStyle)
-    return () => window.removeEventListener('cnip-map-style-change', onMapStyle)
-  }, [])
-
-  useEffect(() => {
-    const onMapControl = (event: Event) => {
-      const map = mapRef.current
-      if (!map) return
-      applyMapControl(map, (event as CustomEvent<MapControlAction>).detail, mapPoint)
-    }
-    window.addEventListener('cnip-map-control', onMapControl)
-    return () => window.removeEventListener('cnip-map-control', onMapControl)
-  }, [mapPoint])
-
-  useEffect(() => {
-    const map = mapRef.current
-    if (!mapPoint) {
-      setMapReady(false)
+    if (!mapPoint || !map) {
       setPinPoint(null)
       return
     }
-    if (!map || !isMapPolicyReady()) return
-    if (!tileRef.current) {
-      tileRef.current = window.L.tileLayer(tileUrlForStyle(getActiveMapStyle()), {
-        updateWhenIdle: false,
-        keepBuffer: 3,
-        maxZoom: 19,
-      }).addTo(map)
-    }
-    setMapReady(true)
     const latLng: [number, number] = [mapPoint.lat, mapPoint.lon]
     const syncPin = () => {
       const point = map.latLngToContainerPoint(latLng)
@@ -434,10 +278,10 @@ export function LookupView({ search }: { search: LookupSearch }) {
       map.off('move zoom moveend zoomend resize', syncPin)
       window.removeEventListener('resize', onResize)
     }
-  }, [mapPoint, mapReady])
+  }, [mapPoint, map])
 
   const isSelf = Boolean(data?.query && (data.query === selfIps.v4 || data.query === selfIps.v6))
-  const footerLabel = entry?.dbUpdatedAt ? `IP 库最后更新：${formatDbDate(entry.dbUpdatedAt)}` : ''
+  const footerLabel = formatDbDate(entry?.dbUpdatedAt || '')
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('cnip-db-updated', { detail: footerLabel }))
@@ -471,7 +315,7 @@ export function LookupView({ search }: { search: LookupSearch }) {
   return (
     <>
       <section className="cnp-map-window" id="map-window">
-        {lookupQuery.isPending && (showRingLoading ? <RingLoadingSpinner /> : <GridLoadingSpinner />)}
+        {lookupQuery.isPending && (showRingLoading ? <RingLoadingSpinner className="cnp-loading-logo cnp-loading-logo-ring" stroke="hsl(228, 97%, 42%)" /> : <GridLoadingSpinner />)}
       </section>
       {pinPoint && (
         <span
@@ -505,7 +349,7 @@ export function LookupView({ search }: { search: LookupSearch }) {
                     title={resolver.detail}
                   >
                     <span className="cnp-dns-resolver-icon" data-resolver={resolver.id}>
-                      <DNSResolverIcon id={resolver.id} />
+                      <img src={iconUrl(`dns-${resolver.id}`)} alt="" aria-hidden="true" />
                     </span>
                     <span className="cnp-dns-resolver-copy">
                       <span>{resolver.label}</span>

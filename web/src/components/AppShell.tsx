@@ -1,22 +1,20 @@
 import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
-import { QueryClientProvider } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Crosshair, Info, MapPinned, Minus, Moon, Plus, Search, Sun } from 'lucide-react'
-import { createContext, type FormEvent, type MouseEvent as ReactMouseEvent, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, type FormEvent, type MouseEvent as ReactMouseEvent, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  fetchCurrentIp,
-  fetchLookup,
   formatDbDate,
-  getActiveMapStyle,
   getAllowedMapStyles,
   getSavedMapStyle,
   iconUrl,
-  isMapPolicyReady,
   isChinaLookupResult,
   mapStyleLabel,
-  tileUrlForStyle,
+  type LookupResult,
   type MapStyleId,
 } from '@/lib/api'
-import { queryClient } from '@/lib/query'
+import { currentIpOptions, lookupOptions } from '@/lib/query'
+import { decodeTarget, detectQueryInputType, queryRoute, type QueryInputType } from '@/lib/lookupTarget'
+import { MapPolicyReadyContext, pointFor, useBackgroundMap, type MapControlAction } from '@/lib/useBackgroundMap'
 
 const queryCards = [
   { title: 'IP 归属地', text: '定位国家、省份、城市与坐标，适合快速判断访问来源。', icon: 'world-map' },
@@ -37,52 +35,9 @@ const ThemeContext = createContext<{
   toggleTheme: () => void
 } | null>(null)
 
-type MapControlAction = 'pan-up' | 'pan-down' | 'pan-left' | 'pan-right' | 'zoom-in' | 'zoom-out' | 'reset'
-type QueryInputType = 'ipv4' | 'ipv6' | 'domain'
-
-function detectQueryInputType(value: string): QueryInputType | null {
-  const normalized = value.trim()
-  if (!normalized) return null
-
-  const ipv4Parts = normalized.split('.')
-  if (ipv4Parts.length === 4 && ipv4Parts.every((part) => /^\d{1,3}$/.test(part))) {
-    return 'ipv4'
-  }
-
-  if (/^[0-9a-f:.]+$/i.test(normalized) && normalized.includes(':')) {
-    return 'ipv6'
-  }
-
-  if (
-    normalized.includes('.') &&
-    /[a-z]/i.test(normalized) &&
-    normalized.length <= 253 &&
-    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.?$/i.test(normalized)
-  ) {
-    return 'domain'
-  }
-
-  return null
-}
-
-function queryRoute(value: string, type: QueryInputType | null) {
-  const normalized = value.trim().replace(/\.$/, '')
-  if (!normalized) return '/'
-  if (type === 'domain') return `/domain/${encodeURIComponent(normalized.toLowerCase())}`
-  return `/ip/${encodeURIComponent(normalized)}`
-}
-
-function decodeRouteValue(value: string) {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
 function queryFromPath(pathname: string) {
   const match = pathname.match(/^\/(?:domain|ip)\/(.+)$/)
-  return match ? decodeRouteValue(match[1]) : ''
+  return match ? decodeTarget(match[1]) : ''
 }
 
 const queryInputTypeLabels: Record<QueryInputType, string> = {
@@ -105,7 +60,11 @@ export function AppShell() {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
   const [mapStyle, setMapStyle] = useState<MapStyleId>('blue')
   const [mapMenuOpen, setMapMenuOpen] = useState(false)
-  const [visitorIsChina, setVisitorIsChina] = useState<boolean | null>(null)
+  const currentIp = useQuery(currentIpOptions)
+  const visitor = useQuery(lookupOptions(currentIp.data || ''))
+  const visitorResult = visitor.data?.response.results?.[0]
+  const visitorFailed = currentIp.isError || visitor.isError || (currentIp.isSuccess && !currentIp.data)
+  const visitorIsChina = visitor.data ? isChinaLookupResult(visitorResult) : visitorFailed ? true : null
   const [query, setQuery] = useState('')
   const [cookieAccepted, setCookieAccepted] = useState(true)
   const [dbUpdatedAt, setDbUpdatedAt] = useState('')
@@ -152,23 +111,6 @@ export function AppShell() {
       setQuery('')
     }
   }, [location.pathname])
-
-  useEffect(() => {
-    let cancelled = false
-    fetchCurrentIp()
-      .then((ip) => fetchLookup(ip))
-      .then((entry) => {
-        if (cancelled) return
-        const isChina = isChinaLookupResult(entry.response.results?.[0])
-        setVisitorIsChina(isChina)
-      })
-      .catch(() => {
-        if (!cancelled) setVisitorIsChina(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   useEffect(() => {
     const next = getSavedMapStyle(visitorIsChina)
@@ -240,7 +182,7 @@ export function AppShell() {
   }
 
   return (
-    <QueryClientProvider client={queryClient}>
+    <MapPolicyReadyContext.Provider value={visitorIsChina !== null}>
       <ThemeContext.Provider value={{ theme, toggleTheme }}>
         <div
           className={`cnp-app cnp-theme-${theme}`}
@@ -314,9 +256,9 @@ export function AppShell() {
               </header>
             </section>
             <Outlet />
-            <Footer dbUpdatedAt={dbUpdatedAt} showQueryCards={isLookupRoute && showQueryCards} />
+            <Footer dbUpdatedAt={isLookupRoute ? dbUpdatedAt : formatDbDate(visitor.data?.dbUpdatedAt || '')} showQueryCards={isLookupRoute && showQueryCards} />
           </main>
-          {!isLookupRoute && <StaticMapBootstrap onDbUpdated={setDbUpdatedAt} />}
+          {!isLookupRoute && <StaticMapBootstrap item={visitorResult} />}
           {!cookieAccepted && (
             <div className="cnp-cookie" id="cookie">
               <p>本站使用 Cookie 以提供更好的体验。继续使用即表示您同意我们的 Cookie 政策。</p>
@@ -325,7 +267,7 @@ export function AppShell() {
           )}
         </div>
       </ThemeContext.Provider>
-    </QueryClientProvider>
+    </MapPolicyReadyContext.Provider>
   )
 }
 
@@ -366,114 +308,12 @@ function MapControls() {
   )
 }
 
-function applyMapControl(map: any, action: MapControlAction, point?: { lat: number, lon: number } | null) {
-  const distance = 140
-  if (action === 'zoom-in') map.zoomIn(1, { animate: true })
-  if (action === 'zoom-out') map.zoomOut(1, { animate: true })
-  if (action === 'reset' && point) map.setView([point.lat, point.lon], 10, { animate: true })
-  if (action === 'pan-up') map.panBy([0, -distance], { animate: true })
-  if (action === 'pan-down') map.panBy([0, distance], { animate: true })
-  if (action === 'pan-left') map.panBy([-distance, 0], { animate: true })
-  if (action === 'pan-right') map.panBy([distance, 0], { animate: true })
-}
-
-function StaticMapBootstrap({ onDbUpdated }: { onDbUpdated: (value: string) => void }) {
-  const mapRef = useRef<any>(null)
-  const tileRef = useRef<any>(null)
-  const [point, setPoint] = useState<{ lat: number, lon: number } | null>(null)
-
+function StaticMapBootstrap({ item }: { item?: LookupResult }) {
+  const point = useMemo(() => pointFor(item), [item])
+  const map = useBackgroundMap(point)
   useEffect(() => {
-    let cancelled = false
-    fetchCurrentIp()
-      .then((ip) => fetchLookup(ip))
-      .then((entry) => {
-        if (cancelled) return
-        onDbUpdated(entry.dbUpdatedAt ? `IP 库最后更新：${formatDbDate(entry.dbUpdatedAt)}` : '')
-        const item = entry.response.results?.[0]
-        const lat = Number(item?.latitude)
-        const lon = Number(item?.longitude)
-        if (Number.isFinite(lat) && Number.isFinite(lon)) {
-          setPoint({ lat, lon })
-        }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [onDbUpdated])
-
-  useEffect(() => {
-    if (window.L || document.querySelector('script[data-leaflet]')) return
-    const script = document.createElement('script')
-    script.src = '/leaflet/leaflet.js'
-    script.defer = true
-    script.dataset.leaflet = 'true'
-    document.body.appendChild(script)
-  }, [])
-
-  useEffect(() => {
-    if (!point) return
-    let cancelled = false
-    const init = () => {
-      const container = document.getElementById('map-bg') as HTMLElement & { _leaflet_id?: number }
-      if (cancelled || mapRef.current || !window.L || !container || container._leaflet_id || !isMapPolicyReady()) return
-      const L = window.L
-      mapRef.current = L.map(container, {
-        zoomControl: false,
-        attributionControl: false,
-        dragging: false,
-        scrollWheelZoom: false,
-        doubleClickZoom: false,
-        boxZoom: false,
-        keyboard: false,
-        touchZoom: false,
-        zoomSnap: 0,
-        minZoom: 1,
-        inertia: false,
-        fadeAnimation: true,
-        zoomAnimation: true,
-      })
-      mapRef.current.setView([point.lat, point.lon], 10, { animate: false })
-      tileRef.current = L.tileLayer(tileUrlForStyle(getActiveMapStyle()), {
-        updateWhenIdle: false,
-        keepBuffer: 3,
-        maxZoom: 19,
-      }).addTo(mapRef.current)
-    }
-    const timer = window.setInterval(init, 80)
-    init()
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-      if (mapRef.current) {
-        mapRef.current.remove()
-        mapRef.current = null
-        tileRef.current = null
-      }
-    }
-  }, [point])
-
-  useEffect(() => {
-    const onMapStyle = (event: Event) => {
-      const detail = (event as CustomEvent<MapStyleId | { style: MapStyleId, theme?: 'dark' | 'light' }>).detail
-      const style = typeof detail === 'string' ? detail : detail.style
-      const nextTheme = typeof detail === 'string' ? undefined : detail.theme
-      tileRef.current?.setUrl(tileUrlForStyle(style, nextTheme))
-    }
-    window.addEventListener('cnip-map-style-change', onMapStyle)
-    return () => window.removeEventListener('cnip-map-style-change', onMapStyle)
-  }, [])
-
-  useEffect(() => {
-    const onMapControl = (event: Event) => {
-      const map = mapRef.current
-      if (!map) return
-      applyMapControl(map, (event as CustomEvent<MapControlAction>).detail, point)
-    }
-    window.addEventListener('cnip-map-control', onMapControl)
-    return () => window.removeEventListener('cnip-map-control', onMapControl)
-  }, [point])
-
+    if (map && point) map.setView([point.lat, point.lon], 10, { animate: false })
+  }, [map, point])
   return null
 }
 
@@ -505,7 +345,7 @@ export function Footer({ dbUpdatedAt, showQueryCards }: { dbUpdatedAt: string, s
           <Link className="cnp-footer-link" to="/about"><Info aria-hidden="true" />关于</Link>
           <Link className="cnp-footer-link" to="/docs"><Code2 aria-hidden="true" />API</Link>
           <span className="cnp-pill-sep" />
-          <span className="cnp-pill-item cnp-pill-db">{dbUpdatedAt || 'IP 库最后更新读取中'}</span>
+          <span className="cnp-pill-item cnp-pill-db">{dbUpdatedAt ? `IP 库最后更新：${dbUpdatedAt}` : 'IP 库最后更新读取中'}</span>
           <button className="cnp-footer-theme" type="button" aria-label="切换地图主题" onClick={toggleTheme}>
             {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
           </button>

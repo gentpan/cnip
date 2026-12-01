@@ -67,11 +67,6 @@ export function getActiveMapStyle(): MapStyleId {
   return active?.id || getSavedMapStyle()
 }
 
-export function isMapPolicyReady() {
-  if (typeof document === 'undefined') return false
-  return document.getElementById('app')?.getAttribute('data-map-policy-ready') === 'true'
-}
-
 export function isChinaLookupResult(item?: LookupResult) {
   if (!item) return false
   const countryCode = (item.countryChar || item.isoCode || '').toUpperCase()

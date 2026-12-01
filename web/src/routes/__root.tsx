@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { queryClient } from '@/lib/query'
 import { AppShell } from '@/components/AppShell'
 import { jsonLdScript, organizationJsonLd, websiteJsonLd } from '@/lib/seo'
 import '@/styles/main.css'
@@ -34,7 +36,9 @@ export const Route = createRootRoute({
 function Root() {
   return (
     <RootDocument>
-      <AppShell />
+      <QueryClientProvider client={queryClient}>
+        <AppShell />
+      </QueryClientProvider>
     </RootDocument>
   )
 }

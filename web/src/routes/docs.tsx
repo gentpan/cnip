@@ -1,3 +1,4 @@
+import { RingLoadingSpinner } from '@/components/RingLoadingSpinner'
 import { useMutation } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { type FormEvent, useMemo, useState } from 'react'
@@ -144,20 +145,6 @@ function RunIcon() {
   )
 }
 
-function RunnerSpinner() {
-  return (
-    <svg className="cnp-docs-spinner" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <g>
-        <circle cx="12" cy="12" r="9.5" fill="none" strokeWidth="3" strokeLinecap="round">
-          <animate attributeName="stroke-dasharray" dur="1.5s" calcMode="spline" values="0 150;42 150;42 150;42 150" keyTimes="0;0.475;0.95;1" keySplines="0.42,0,0.58,1;0.42,0,0.58,1;0.42,0,0.58,1" repeatCount="indefinite" />
-          <animate attributeName="stroke-dashoffset" dur="1.5s" calcMode="spline" values="0;-16;-59;-59" keyTimes="0;0.475;0.95;1" keySplines="0.42,0,0.58,1;0.42,0,0.58,1;0.42,0,0.58,1" repeatCount="indefinite" />
-        </circle>
-        <animateTransform attributeName="transform" type="rotate" dur="2s" values="0 12 12;360 12 12" repeatCount="indefinite" />
-      </g>
-    </svg>
-  )
-}
-
 async function readRunnerResponse(res: Response, endpoint: Endpoint) {
   const raw = await res.text()
   if (endpoint.responseType !== 'json') return raw
@@ -251,7 +238,7 @@ function Docs() {
           <form onSubmit={run}>
             <div className="cnp-docs-curl">
               <span className="cnp-docs-params-label">请求示例</span>
-              <div className="cnp-docs-curl-box"><code>{curl}</code><button className="cnp-docs-runner-btn" type="submit" disabled={runner.isPending} title="Run" aria-label="Run">{runner.isPending ? <RunnerSpinner /> : <RunIcon />}</button></div>
+              <div className="cnp-docs-curl-box"><code>{curl}</code><button className="cnp-docs-runner-btn" type="submit" disabled={runner.isPending} title="Run" aria-label="Run">{runner.isPending ? <RingLoadingSpinner className="cnp-docs-spinner" /> : <RunIcon />}</button></div>
             </div>
             <div className="cnp-docs-runner">
               {endpoint.params.length > 0 && (
